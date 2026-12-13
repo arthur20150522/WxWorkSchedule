@@ -485,10 +485,28 @@ def _capture_window_png(hwnd):
     import io
 
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    # Clip to screen bounds (window may hang off-edge)
     user32 = ctypes.windll.user32
     sw = user32.GetSystemMetrics(0)
     sh = user32.GetSystemMetrics(1)
+    raw_w, raw_h = right - left, bottom - top
+    # Auto-recenter if WeChat login window spawned off-screen (e.g. stale multi-monitor coords)
+    if raw_w >= 50 and raw_h >= 50 and (left < 0 or top < 0 or right > sw or bottom > sh):
+        try:
+            import win32con
+            nx = max(0, (sw - raw_w) // 2)
+            ny = max(0, (sh - raw_h) // 2)
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            win32gui.MoveWindow(hwnd, nx, ny, raw_w, raw_h, True)
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+            time.sleep(0.25)
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            log.info(f'[qr] Auto-recentered off-screen window hwnd={hwnd} to ({left},{top},{right},{bottom})')
+        except Exception as e:
+            log.warning(f'[qr] Auto-recenter failed for hwnd={hwnd}: {e}')
+    # Clip to screen bounds (window may hang off-edge)
     left, top = max(0, left), max(0, top)
     right, bottom = min(sw, right), min(sh, bottom)
     w, h = right - left, bottom - top
