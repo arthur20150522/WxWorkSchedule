@@ -9,6 +9,23 @@ let wasKickedNotified = false;
 // flaps between offline/recovered across process restarts (in-memory only).
 let lastKickPushTs = 0;
 const KICK_PUSH_COOLDOWN_MS = 30 * 60 * 1000;
+const HEALTH_RETRY_DELAY_MS = 5000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function checkDeepHealthWithRetry(): Promise<{ ok: boolean; reason?: string; stage?: string }> {
+  try {
+    const first = await wxBridge.deepHealth();
+    if (first.ok || (first.stage !== 'unknown' && first.stage !== 'fatal')) {
+      return first;
+    }
+    console.warn(`[HealthMonitor] Transient deepHealth (${first.stage}: ${first.reason}), retrying in ${HEALTH_RETRY_DELAY_MS / 1000}s...`);
+  } catch (e) {
+    console.warn(`[HealthMonitor] deepHealth failed (${(e as Error).message}), retrying in ${HEALTH_RETRY_DELAY_MS / 1000}s...`);
+  }
+  await sleep(HEALTH_RETRY_DELAY_MS);
+  return wxBridge.deepHealth();
+}
 
 export const BotManager = {
   async init(): Promise<boolean> {
@@ -42,9 +59,12 @@ export const BotManager = {
 
   startHealthMonitor() {
     // 5-minute interval — frequent enough to catch kicks, rare enough to avoid suspicion
+    let checking = false;
     setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
-        const res = await wxBridge.deepHealth();
+        const res = await checkDeepHealthWithRetry();
         const wasOnline = online;
         online = res.ok;
 
@@ -69,12 +89,19 @@ export const BotManager = {
           wasKickedNotified = false;
         }
       } catch (e) {
-        // Bridge unreachable — push once
+        // Bridge unreachable even after retry — push once (respecting cooldown)
+        console.warn(`[HealthMonitor] Bridge unreachable after retry: ${(e as Error).message}`);
         if (online && !wasKickedNotified) {
-          pushNotify('微信掉线', 'wx4py bridge 无法连接');
           online = false;
           wasKickedNotified = true;
+          const now = Date.now();
+          if (now - lastKickPushTs >= KICK_PUSH_COOLDOWN_MS) {
+            lastKickPushTs = now;
+            pushNotify('微信掉线', `wx4py bridge 无法连接 (${(e as Error).message})`);
+          }
         }
+      } finally {
+        checking = false;
       }
     }, 300000); // 5 min
     console.log('[HealthMonitor] Started (5min interval)');
